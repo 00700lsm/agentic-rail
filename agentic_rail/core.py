@@ -6,6 +6,7 @@ import os
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 class RailError(ValueError):
@@ -167,16 +168,13 @@ def start(root, task_id, goal, flow, paths, depends):
     flow_path = inside(root, f'.rail/flows/{flow}.md')
     if not flow_path.is_file():
         raise RailError(f'Unknown flow: {flow}')
-    for dependency in depends:
-        if dependency == task_id:
-            raise RailError('A task cannot depend on itself')
-        read_json(task_path(root, dependency))
     normalized = [inside(root, p).relative_to(Path(root).resolve()).as_posix() for p in paths]
     selected = select(root, normalized)
     task = dict(schema=1, id=safe_id(task_id), goal=goal, flow=flow, paths=normalized,
                 depends=depends, state='planned', created_at=timestamp(),
                 flow_sha=digest(flow_path.read_text(encoding='utf-8')),
                 decisions={d.id: d.sha for d in selected}, approvals=[], checks=[])
+    dependency_order(root, [task])
     write_json(task_path(root, task_id), task, exclusive=True)
     return task
 
@@ -188,6 +186,53 @@ def load_task(root, task_id):
     return task
 
 
+def dependency_order(root, tasks):
+    """Load the prerequisite closure and return tasks in topological order."""
+    records = {task['id']: task for task in tasks}
+    graph = TopologicalSorter()
+    pending = list(records)
+    while pending:
+        task_id = pending.pop()
+        dependencies = records[task_id]['depends']
+        graph.add(task_id, *dependencies)
+        for dependency in dependencies:
+            if dependency not in records:
+                records[dependency] = load_task(root, dependency)
+                pending.append(dependency)
+    try:
+        return [records[task_id] for task_id in graph.static_order()]
+    except CycleError as exc:
+        raise RailError('Task dependency cycle: ' + ' -> '.join(exc.args[1])) from exc
+
+
+def dependency_status(root, tasks):
+    """Propagate blocked prerequisites even through records marked done."""
+    status = {}
+    for task in dependency_order(root, tasks):
+        blocked_by = [
+            dependency for dependency in dict.fromkeys(task['depends'])
+            if status[dependency]['state'] != 'done' or status[dependency]['blocked_by']
+        ]
+        status[task['id']] = dict(
+            task=task['id'], state=task['state'], depends=task['depends'], blocked_by=blocked_by,
+        )
+    return status
+
+
+def task_graph(root):
+    directory = inside(root, '.rail/tasks')
+    tasks = [load_task(root, path.stem) for path in sorted(directory.glob('*.json'))]
+    status = dependency_status(root, tasks)
+    return dict(
+        order=list(status),
+        dependency_ready=[
+            task_id for task_id, item in status.items()
+            if item['state'] != 'done' and not item['blocked_by']
+        ],
+        tasks=list(status.values()),
+    )
+
+
 def check_task(root, task):
     errors = []
     actual = {d.id: d.sha for d in select(root, task['paths'])}
@@ -196,10 +241,9 @@ def check_task(root, task):
     flow = inside(root, f".rail/flows/{safe_id(task['flow'])}.md")
     if digest(flow.read_text(encoding='utf-8')) != task['flow_sha']:
         errors.append('Flow changed: re-plan as a new task')
-    for dep in task['depends']:
-        dependency = load_task(root, dep)
-        if dependency['state'] != 'done':
-            errors.append(f'Dependency is not done: {dep}')
+    status = dependency_status(root, [task])
+    for dep in status[task['id']]['blocked_by']:
+        errors.append(f'Dependency is not done or has blocked prerequisites: {dep}')
     return errors
 
 

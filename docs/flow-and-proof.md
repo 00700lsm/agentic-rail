@@ -121,3 +121,25 @@ Neither `--continue` nor `--abort` silently resolves a source conflict. A change
 - Enforced at **Rail CLI state transitions**: stage order, recorded proof gates, review/revision invalidation, PR rebase Git conflict stop, live integration checks, and stale member snapshots.
 - Not enforced at **model/tool access**: host hooks were intentionally removed in v0.3.0. An agent can edit source files without calling Rail. True hard enforcement additionally needs host-specific hooks and protected CI / branch rules.
 - Existing customized `.rail/process.json` files remain preserved. The v2 stage sequence itself is unchanged in v0.4.0.
+
+## Task dependency DAG
+
+Run `rail task graph` to read the recorded tasks in topological order.
+`dependency_ready` lists unfinished tasks whose prerequisites are all done.
+`blocked_by` names immediate prerequisites that are unfinished or blocked by
+their own prerequisites. Decision and flow checks still run at task gates.
+Task creation and dependency checks reject cycles and missing prerequisite records.
+
+Use `--depends` for a prerequisite whose completion is required before the
+dependent task can advance. Use `--provider` for a collaboration relationship
+with parallel implementation and a later live integration gate. In a shared
+milestone, provider tasks may develop in parallel against a pinned contract.
+Rework changes a task lifecycle state within its existing dependency graph.
+
+For a snapshot of the task records, readiness follows by induction on the
+topological order. A task without predecessors has no prerequisite to block it.
+For each predecessor of any later task, the predicate requires its state to be
+`done` and its own blockers to be empty. Thus every ancestor must be recorded
+as `done` before the task is dependency-ready. A cycle has no topological order
+and makes the check fail. The graph does not claim remote approval, source
+correctness, resource isolation, or a concurrency-safe worker reservation.

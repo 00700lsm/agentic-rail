@@ -39,6 +39,51 @@ class RailTests(unittest.TestCase):
             code = main(['--root', str(self.root), *args])
         return code, out.getvalue(), err.getvalue()
 
+    def test_task_graph_fork_join(self):
+        self.init()
+        self.task('contract')
+        self.task('backend', ['contract'])
+        self.task('frontend', ['contract'])
+        self.task('integration', ['backend', 'frontend'])
+        for task_id, expected in [
+            (None, {'contract'}),
+            ('contract', {'backend', 'frontend'}),
+            ('backend', {'frontend'}),
+            ('frontend', {'integration'}),
+        ]:
+            if task_id:
+                task = load_task(self.root, task_id)
+                task['state'] = 'done'
+                write_json(task_path(self.root, task_id), task)
+            code, output, _ = self.cli('task', 'graph')
+            self.assertEqual(code, 0)
+            graph = json.loads(output)
+            self.assertEqual(set(graph['dependency_ready']), expected)
+            for item in graph['tasks']:
+                for dep in item['depends']:
+                    self.assertLess(graph['order'].index(dep), graph['order'].index(item['task']))
+
+        contract = load_task(self.root, 'contract')
+        contract['state'] = 'planned'
+        write_json(task_path(self.root, 'contract'), contract)
+        code, output, _ = self.cli('task', 'check', 'integration')
+        self.assertEqual(code, 1)
+        self.assertIn('blocked prerequisites: backend', output)
+
+    def test_task_graph_rejects_a_cycle_in_persisted_records(self):
+        self.init()
+        one = self.task('one')
+        self.task('two', ['one'])
+        one['depends'] = ['two']
+        write_json(task_path(self.root, 'one'), one)
+        for args in [('task', 'graph'), ('task', 'check', 'two')]:
+            code, _, error = self.cli(*args)
+            self.assertEqual(code, 2)
+            self.assertIn('Task dependency cycle', error)
+        with self.assertRaisesRegex(RailError, 'Task dependency cycle'):
+            self.task('three', ['two'])
+        self.assertFalse(task_path(self.root, 'three').exists())
+
     def test_scoped_body(self):
         body, items = context(self.root, ['src/a.py'])
         self.assertIn('Forbidden: Silently', body)
