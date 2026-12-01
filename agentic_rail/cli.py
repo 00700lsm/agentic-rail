@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from . import __version__
 from .core import (RailError, approve, brief, check_task, context, decisions, load_task,
-                   reconcile, start, task_path, timestamp, write_json)
+                   reconcile, start, task_graph, task_path, timestamp, write_json)
 from .install import initialize
 from . import process, collaboration
 
@@ -24,6 +24,7 @@ def parser():
     process.register(sub)
     collaboration.register(sub)
     task = sub.add_parser('task').add_subparsers(dest='action', required=True)
+    task.add_parser('graph', help='Show prerequisite order and dependency readiness')
     s = task.add_parser('start')
     s.add_argument('id')
     s.add_argument('--goal', required=True)
@@ -60,6 +61,8 @@ def run(args):
     if args.command == 'process':
         return process.run(root, args), 0
     action = args.action
+    if action == 'graph':
+        return task_graph(root), 0
     if action == 'start':
         return start(root, args.id, args.goal, args.flow, args.path, args.depends), 0
     if action == 'approve':

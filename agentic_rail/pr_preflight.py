@@ -125,5 +125,5 @@ def preflight(root, branches, stacks=(), base='dev', remote='origin'):
         report.append(dict(branch=branch, parent=parent or base,
                            status='CLEAN', source_commit=head))
     return dict(status='CLEAN', base=base, remote=remote, order=ordered,
-                checks=report, mutated_refs=False,
+                checks=report, refs=pinned_refs, mutated_refs=False,
                 note='Git textual merge only; contract/runtime integration tests remain required')
